@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.16)
+project(grokwatch_settings_snapshot LANGUAGES CXX)
+set(firmware "${CMAKE_CURRENT_SOURCE_DIR}/../../firmware")
+set(GFXFF_DIR "${firmware}/managed_components/m5stack__m5gfx/src/lgfx/Fonts/GFXFF"
+    CACHE PATH "M5GFX GFXFF font directory")
+if(NOT EXISTS "${GFXFF_DIR}/FreeSans18pt7b.h")
+    message(FATAL_ERROR "M5GFX の GFXFF フォントが見つかりません。先にファームをビルドしてください。")
+endif()
+add_subdirectory("${firmware}/components/grokwatch_core" core)
+add_executable(settings_snapshot main.cpp)
+target_link_libraries(settings_snapshot PRIVATE grokwatch_core)
+target_include_directories(settings_snapshot PRIVATE "${firmware}" "${GFXFF_DIR}")
+target_compile_options(settings_snapshot PRIVATE -Wall -Wextra -Werror)

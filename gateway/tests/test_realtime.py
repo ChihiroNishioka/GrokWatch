@@ -291,7 +291,7 @@ async def test_healthz_and_secrets_not_logged(tmp_path, capsys):
     async with realtime(tmp_path, scripts) as (_, config, client, base, fake, _, _):
         async with client.get(fake.reply_base + "/healthz") as response:
             body = await response.json()
-        assert body["bridge"] == {"name": "realtime", "available": True} and body["version"] == "1.2.0"
+        assert body["bridge"] == {"name": "realtime", "available": True} and body["version"] == "1.3.0"
         assert config.openai_api_key not in json.dumps(body)
         async with connected(client, base, config) as device:
             await talk(device)

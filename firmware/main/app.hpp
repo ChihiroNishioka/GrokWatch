@@ -1,5 +1,5 @@
 #pragma once
-#include "grokwatch/volume.hpp"
+#include "grokwatch/settings_scene.hpp"
 #include "grokwatch/face_model.hpp"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -26,6 +26,16 @@ struct App {
     TaskHandle_t touchTaskHandle = nullptr;
     grokwatch::FaceAnimator face;
     grokwatch::VolumeControl volume;
+    grokwatch::SettingsMenu settings;
+    grokwatch::NetworkRows savedNetworks;
+    int brightness = grokwatch::defaultBrightnessLevel;
+    unsigned wifiSlot = 1;
+    unsigned wifiAttempt = 1;
+    grokwatch::Millis wifiRemaining = 0;
+    bool settingsSaving = false;
+    bool settingsButtonsHeld = false;
+    bool settingsScanPending = false;
+    bool gatewayOnline = false;
     grokwatch::State state = grokwatch::State::Disconnected;
     bool capturing = false;
     unsigned captureEpoch = 0;

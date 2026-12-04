@@ -40,6 +40,7 @@ class VolumeKeys {
 public:
     int sample(Millis now, bool upPressed, bool downPressed, int level);
     bool takeLogRequest();
+    unsigned pressed() const { return (up_.stable ? 1u : 0u) | (down_.stable ? 2u : 0u); }
 
 private:
     struct Button {

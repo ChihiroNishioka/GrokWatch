@@ -39,8 +39,8 @@ DISASSEMBLY = """\
 """
 
 APP_MAIN = '''
-xTaskCreate(buttonTask, "buttons", 3072, &app, 5, nullptr);
-xTaskCreate(renderTask, "render", 6144, &app, 4, nullptr);
+xTaskCreate(buttonTask, "buttons", 4096, &app, 5, nullptr);
+xTaskCreate(renderTask, "render", 8192, &app, 4, nullptr);
 xTaskCreate(touchTask, "touch", 4096, &app, 5, nullptr);
 xTaskCreate(audioTask, "audio", 6144, &app, 6, nullptr);
 xTaskCreate(netTask, "net", 12288, &app, 5, nullptr);
@@ -78,7 +78,7 @@ def test_stack_checker_uses_direct_call_graph_and_reports_worst_path(tmp_path, r
         "grokwatch::decode()[160 B] -> grokwatch::Parser::object()[144 B] -> " \
         "grokwatch::Parser::value()[176 B] -> grokwatch::Parser::escape()[64 B]" \
         in result.stdout
-    assert "688 + 3,072 = 3,760 / 12,288 B" in result.stdout
+    assert "688 + 4,096 = 4,784 / 12,288 B" in result.stdout
     assert "net 外部直接呼び出しの最大実測枠: 640 B  m5::M5Unified::begin()" in result.stdout
     assert "gwapp::unusedLarge()" not in result.stdout
     assert "スタック検査: 合格" in result.stdout
@@ -108,7 +108,7 @@ def test_stack_checker_rejects_task_reserve_over_budget(tmp_path, repo_root):
     result, _ = run_check(tmp_path, repo_root, app_source=app_source)
     assert result.returncode != 0
     assert "net" in result.stderr
-    assert "3,760 B > タスク枠 3,700 B" in result.stderr
+    assert "4,784 B > タスク枠 3,700 B" in result.stderr
 
 
 def test_stack_checker_rejects_function_over_limit(tmp_path, repo_root):
@@ -141,11 +141,11 @@ def test_diag_scan_keeps_ap_records_out_of_its_stack(repo_root):
         body,
     )
     start_wifi = source[source.index("bool startWifi("):source.index("class Socket")]
-    assert "(diagScan(config), true)" in start_wifi
+    assert "(diagScan(config.wifiName(slot)), true)" in start_wifi
     assert source.count("diagScan(") == 2
     run_start = source.index("void run()")
     run_end = source.index("\nprivate:", run_start)
-    assert "startWifi(config_, wifiEvents_)" in source[run_start:run_end]
+    assert "startWifi(config_, wifi_.current(), wifiEvents_)" in source[run_start:run_end]
     assert source.count("startWifi(") == 2
 
 

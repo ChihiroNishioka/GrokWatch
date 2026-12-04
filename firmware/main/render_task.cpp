@@ -6,6 +6,8 @@
 #include <utility>
 
 #include <M5Unified.h>
+#include "scene_draw.hpp"
+#include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_memory_utils.h"
 
@@ -108,15 +110,31 @@ void renderTask(void* context) {
     const int x = (M5.Display.width() - screenSize) / 2;
     const int y = (M5.Display.height() - screenSize) / 2;
     auto deadline = xTaskGetTickCount();
+    static grokwatch::SettingsScene scene;
+    auto appliedBrightness = M5.Display.getBrightness();
     for (;;) {
-        const auto frame = [&app] {
+        bool settingsOpen;
+        std::uint8_t brightness;
+        const auto frame = [&] {
             const Lock lock(app.mutex);
             const auto now = nowMs();
+            settingsOpen = app.settings.open();
+            brightness = grokwatch::brightnessValue(app.brightness);
+            if (settingsOpen) {
+                grokwatch::makeSettingsScene(scene, {app.settings, app.savedNetworks, app.volume.level(),
+                    app.brightness, app.settingsSaving, app.gatewayOnline, app.settingsScanPending,
+                    app.wifiAttempt, app.wifiRemaining, now, esp_app_get_description()->version});
+            }
             const auto level = app.state == grokwatch::State::Listening ? app.micLevel.value(now)
                                                                          : app.level.value(now);
             return std::pair{app.face.frame(app.state, now, level), app.volume.value()};
         }();
-        drawFace(sprite, frame.first, grokwatch::avatarScale(frame.second));
+        if (brightness != appliedBrightness) {
+            M5.Display.setBrightness(brightness);
+            appliedBrightness = brightness;
+        }
+        if (settingsOpen) drawScene(sprite, scene);
+        else drawFace(sprite, frame.first, grokwatch::avatarScale(frame.second));
         sprite.pushSprite(x, y);
         if (xTaskDelayUntil(&deadline, pdMS_TO_TICKS(33)) == pdFALSE) {
             vTaskDelay(1);

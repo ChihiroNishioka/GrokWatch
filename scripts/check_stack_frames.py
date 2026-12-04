@@ -53,9 +53,9 @@ class Reserve:
 
 
 RESERVES = {
-    "net": Reserve(3072, "_vfprintf_r と ESP_LOG、Wi-Fi、FreeRTOS の呼び出し連鎖を見込む"),
+    "net": Reserve(4096, "ESP_LOG、Wi-Fi スキャン、NVS の書き込みの呼び出し連鎖を見込む"),
     "audio": Reserve(3072, "M5Unified の Mic、Speaker、I2S 呼び出し連鎖を見込む"),
-    "render": Reserve(3072, "M5GFX と M5Unified の描画呼び出し連鎖を見込む"),
+    "render": Reserve(4096, "M5GFX の文字描画と M5Unified の描画呼び出し連鎖を見込む"),
     "buttons": Reserve(2048, "GPIO と FreeRTOS の呼び出し連鎖を見込む"),
     "touch": Reserve(3072, "M5Unified、LGFX I2C、FreeRTOS の呼び出し連鎖を見込む"),
 }

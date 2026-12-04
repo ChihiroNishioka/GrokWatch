@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "settings_store.hpp"
 #include "esp_log.h"
 #include "esp_random.h"
 #include <type_traits>
@@ -16,6 +17,14 @@ extern "C" void app_main() {
     }
 
     static App app(esp_random(), nowMs());
+    const auto stored = loadSettings();
+    app.volume.setLevel(stored.values.volume);
+    app.brightness = stored.values.brightness;
+    app.wifiSlot = stored.values.wifi;
+    app.settingsSaving = stored.saving;
+    ESP_LOGI("grokwatch", "diag stack free main=%u",
+             static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
+
     app.mutex = xSemaphoreCreateMutex();
     app.gestures = xQueueCreate(16, sizeof(grokwatch::GestureEvent));
     app.captured = xQueueCreate(12, sizeof(Captured));
@@ -24,8 +33,8 @@ extern "C" void app_main() {
         return;
     }
 
-    if (xTaskCreate(buttonTask, "buttons", 3072, &app, 5, &app.buttonTaskHandle) != pdPASS ||
-        xTaskCreate(renderTask, "render", 6144, &app, 4, &app.renderTaskHandle) != pdPASS ||
+    if (xTaskCreate(buttonTask, "buttons", 4096, &app, 5, &app.buttonTaskHandle) != pdPASS ||
+        xTaskCreate(renderTask, "render", 8192, &app, 4, &app.renderTaskHandle) != pdPASS ||
         xTaskCreate(touchTask, "touch", 4096, &app, 5, &app.touchTaskHandle) != pdPASS ||
         xTaskCreate(audioTask, "audio", 6144, &app, 6, &app.audioTaskHandle) != pdPASS ||
         xTaskCreate(netTask, "net", 12288, &app, 5, &app.netTaskHandle) != pdPASS) {

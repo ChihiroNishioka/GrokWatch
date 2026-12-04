@@ -8,6 +8,38 @@ config GROKWATCH_WIFI_PASSWORD
     string "Wi-Fi password"
     default ""
 
+config GROKWATCH_WIFI_GATEWAY
+    bool "Allow gateway on Wi-Fi slot 1"
+    default y
+
+config GROKWATCH_WIFI2_SSID
+    string "Wi-Fi SSID (slot 2)"
+    default ""
+
+config GROKWATCH_WIFI2_PASSWORD
+    string "Wi-Fi password (slot 2)"
+    default ""
+
+config GROKWATCH_WIFI2_GATEWAY
+    bool "Allow gateway on Wi-Fi slot 2"
+    default n
+
+config GROKWATCH_WIFI3_SSID
+    string "Wi-Fi SSID (slot 3)"
+    default ""
+
+config GROKWATCH_WIFI3_PASSWORD
+    string "Wi-Fi password (slot 3)"
+    default ""
+
+config GROKWATCH_WIFI3_GATEWAY
+    bool "Allow gateway on Wi-Fi slot 3"
+    default n
+
+config GROKWATCH_SETTINGS_SAVE
+    bool "Save GrokWatch settings after NVS precheck"
+    default y
+
 config GROKWATCH_GATEWAY_HOST
     string "Gateway host"
     default ""

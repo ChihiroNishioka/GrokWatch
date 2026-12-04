@@ -46,7 +46,16 @@
 python -m esptool --chip esp32s3 --port "$port" write_flash 0x10000 firmware/build/grokwatch.bin
 ```
 
-ファームは NVS を使わず、読み取りも書き込みも行いません。書き込み作業でも NVS には触れません。全消去と保護機能の強制解除は禁止です。起動後は [仕様 §12](PHASE3_SPEC.md#12-実機でしか確かめられないことphase-5-用) に沿って確認し、[テスト報告](TEST_REPORT.md) に結果を記録します。[Espressif の esptool v4 コマンド仕様](https://docs.espressif.com/projects/esptool/en/release-v4/esp32s3/esptool/basic-commands.html)
+v1.2.0 までのファームは NVS を使いません。v1.3.0 のファームは、起動時に nvs 領域を読み取りだけで検査し、安全と判断したときだけ自分の名前空間 `grokwatch` に設定を 4 バイト書きます（[v1.3.0 仕様 §3.7](V1_3_SPEC.md)）。消去は呼びません。書き込み作業（esptool）では NVS に触れません。
+
+v1.3.0 を書き込む前に、次を確かめてオーナーに示します。
+
+1. 書き込み前のフル バックアップから nvs 領域（実機の表では 0x9000 から 16 KiB）を切り出す。
+2. ESP-IDF の `nvs_tool.py` で読み、各ページの状態・版・空きページ数を記録する。記録は非公開にし、キー名と値は公開物に書かない。
+3. 起動時の事前検査が `ready`（保存あり）になる見込みか、拒んで保存なしで動く見込みかを示し、承認を得てから書き込む。
+4. 書き込み後、起動ログの `settings store=` を確かめ、しばらく使ってから nvs 領域を吸い出してバックアップと比べ、元の項目が残っていることを確かめる。
+
+全消去と保護機能の強制解除は禁止です。起動後は [仕様 §12](PHASE3_SPEC.md#12-実機でしか確かめられないことphase-5-用) に沿って確認し、[テスト報告](TEST_REPORT.md) に結果を記録します。[Espressif の esptool v4 コマンド仕様](https://docs.espressif.com/projects/esptool/en/release-v4/esp32s3/esptool/basic-commands.html)
 
 ## 元のフラッシュに戻す
 

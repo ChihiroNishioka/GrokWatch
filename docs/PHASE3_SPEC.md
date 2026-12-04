@@ -257,7 +257,7 @@ GrokWatch/
 | デバイストークン | `CONFIG_GROKWATCH_DEVICE_TOKEN` |
 
 - 端末設定は Kconfig で渡す。ローカルの値は Git 管理外の `firmware/sdkconfig.local.defaults` に置く。ポート以外の既定値は空。必須値が欠けている場合は「設定なし」と記録し、Disconnected のまま待つ。
-- ファームは NVS を使わない。読み取りも書き込みも行わない。M5GFX 0.2.30 のボード検出キャッシュはビルド時に除き、M5Unified の IMU 初期化は無効にする。
+- v1.2.0 まではファームは NVS を使わない。v1.3.0 からは設定 4 バイトだけを、読み取りだけの事前検査に通ったときに書く（[v1.3.0 仕様 §3.7](V1_3_SPEC.md)）。M5GFX 0.2.30 のボード検出キャッシュはビルド時に除き、M5Unified の IMU 初期化は無効にする。
 - Wi-Fi の `CONFIG_ESP_WIFI_NVS_ENABLED=n` と PHY の `CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n` を指定する。`esp_wifi_init` に `nvs_enable=false` を渡し、Wi-Fi 設定は `WIFI_STORAGE_RAM` に置く。
 
 ### 4.11 ビルドと CI
@@ -669,7 +669,7 @@ HTTP テストの署名は BRIDGE_WEBHOOK.md §7 の参考手順から独立に�
 | L7 | すべての workflow の `permissions` が `contents: read` だけで、`pull_request_target` がなく、`uses:` がコミット SHA で固定 | `tests/repo/test_workflows.py::test_permissions_and_pinning` |
 | L8 | `sdkconfig.defaults` と `Kconfig.projbuild` の Wi-Fi・ホスト・トークンの既定値が空 | `tests/repo/test_firmware_config.py::test_no_secret_defaults` |
 | L9 | `.gitignore` が `sdkconfig.local.defaults`・`build*/`・`managed_components/`・`.env` を含み、それらが追跡されていない | `tests/repo/test_gitignore.py::test_local_files_ignored` |
-| L10 | ファームは NVS を使わない（読み取り・書き込みともなし）。`firmware/main` と core に `nvs_*` の呼び出し、および `esp_partition_*`、`spi_flash_*`、`esp_flash_*` の消去・書き込み呼び出しがない | `tests/repo/test_firmware_config.py::test_no_nvs_or_flash_mutation_calls` |
+| L10 | （v1.3.0 で改訂）`nvs_` の呼び出しは `firmware/main/settings_store.cpp` だけで、`nvs_flash_init_partition`、`nvs_open`、`nvs_get_u32`、`nvs_set_u32`、`nvs_commit`、`nvs_close` 以外を使わない。消去系（`nvs_flash_erase*`、`nvs_erase_*`）、`nvs_set_str`、`nvs_set_blob` はない。`esp_partition_read` は `settings_store.cpp` だけ。`esp_partition_*`、`spi_flash_*`、`esp_flash_*` の消去・書き込み呼び出しはどこにもない。core に `nvs_` はない。詳細は [v1.3.0 仕様 §3.7](V1_3_SPEC.md) | `tests/repo/test_firmware_config.py::test_nvs_calls_are_allowlisted`、`::test_no_flash_mutation_calls` |
 | L11 | ファームのソースの `ESP_LOG*` 呼び出しの引数に `password`・`token`・`ssid` を含む識別子がない | `tests/repo/test_firmware_config.py::test_no_secret_logging` |
 | L12 | 形式許可リストで画像・動画と対象外の形式の追跡を拒む。CSV・lock・defaults は `firmware/partitions.csv`、`uv.lock`、`firmware/dependencies.lock`、`firmware/sdkconfig.defaults` のみ許可する | `tests/repo/test_assets.py::test_asset_allowlist` |
 | L13 | `app_main.cpp` の5タスクすべてで、直接呼び出しグラフの最悪経路とタスク別余裕がタスク枠内に収まる。`gwapp::` と `grokwatch::` の各関数枠は 2,048 B 以下。再帰と枠未読は失敗する | `scripts/check_stack_frames.py` と `tests/repo/test_stack_frames.py` |
