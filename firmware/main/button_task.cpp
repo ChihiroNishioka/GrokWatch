@@ -1,4 +1,5 @@
 #include "app.hpp"
+#include "grokwatch/settings_keys.hpp"
 
 #include "driver/gpio.h"
 #include "esp_log.h"
@@ -7,7 +8,7 @@ namespace gwapp {
 
 void buttonTask(void* context) {
     auto& app = *static_cast<App*>(context);
-    grokwatch::VolumeKeys keys;
+    grokwatch::SettingsKeys keys;
     auto deadline = xTaskGetTickCount();
     for (;;) {
         const auto now = nowMs();
@@ -17,8 +18,9 @@ void buttonTask(void* context) {
         unsigned value = 0;
         {
             Lock lock(app.mutex);
-            const auto level = keys.sample(now, upPressed, downPressed, app.volume.level());
-            app.volume.setLevel(level);
+            app.settingsButtonsHeld = upPressed || downPressed;
+            keys.sample(now, upPressed, downPressed, app.state, app.settings,
+                        app.volume, app.brightness, static_cast<int>(app.savedNetworks.size()));
             logValue = keys.takeLogRequest();
             value = app.volume.value();
         }

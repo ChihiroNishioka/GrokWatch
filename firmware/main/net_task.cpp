@@ -1,5 +1,6 @@
 #include "app.hpp"
 #include "config_store.hpp"
+#include "settings_store.hpp"
 #include "grokwatch/link_supervisor.hpp"
 #include "grokwatch/protocol.hpp"
 #include "grokwatch/wake.hpp"
@@ -33,10 +34,17 @@ constexpr auto tag = "grokwatch";
 struct WifiEvents {
     // Bit 0 holds IP availability. Every loss increments the upper bits.
     std::atomic<unsigned> status{0};
+    std::atomic<unsigned> ipGeneration{0};
+    std::atomic<bool> scanDone{false};
 };
 
 void wifiEvent(void* context, esp_event_base_t base, int32_t id, void* data) {
-    auto& status = static_cast<WifiEvents*>(context)->status;
+    auto& events = *static_cast<WifiEvents*>(context);
+    if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
+        events.scanDone.store(true);
+        return;
+    }
+    auto& status = events.status;
     const auto old = status.load();
     // Diagnostic status only: never log SSID, password, addresses or tokens.
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
@@ -49,21 +57,24 @@ void wifiEvent(void* context, esp_event_base_t base, int32_t id, void* data) {
     }
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         status.store(old | 1u);
+        ++events.ipGeneration;
     } else if ((base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) ||
                (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP)) {
         status.store((old & ~1u) + 2u);
     }
 }
 
+std::array<wifi_ap_record_t, 20>& scanRecords();
+
 // Diagnostic scan: reports only counts, channel, auth mode and signal of the target.
-void diagScan(const Config& config) {
+void diagScan(std::string_view target) {
     if (esp_wifi_scan_start(nullptr, true) != ESP_OK) {
         ESP_LOGI(tag, "diag scan: failed");
         return;
     }
     uint16_t count = 20;
     // diagScan is called only by netTask, so this buffer has one writer.
-    static std::array<wifi_ap_record_t, 20> aps{};
+    auto& aps = scanRecords();
     if (esp_wifi_scan_get_ap_records(&count, aps.data()) != ESP_OK) count = 0;
     int nonAscii = 0;
     bool found = false;
@@ -76,7 +87,7 @@ void diagScan(const Config& config) {
             ++nonAscii;
             ESP_LOGI(tag, "diag scan: non-ascii ap ch=%u", aps[i].primary);
         }
-        if (len == config.ssid.size() && std::memcmp(ssid, config.ssid.data(), len) == 0) {
+        if (len == target.size() && std::memcmp(ssid, target.data(), len) == 0) {
             found = true;
             ESP_LOGI(tag, "diag scan: target found ch=%u auth=%d rssi=%d", aps[i].primary,
                      static_cast<int>(aps[i].authmode), aps[i].rssi);
@@ -85,13 +96,24 @@ void diagScan(const Config& config) {
     ESP_LOGI(tag, "diag scan: aps=%u non_ascii=%d target_found=%d", count, nonAscii, found ? 1 : 0);
 }
 
-bool startWifi(const Config& config, WifiEvents& events) {
+std::array<wifi_ap_record_t, 20>& scanRecords() {
+    static std::array<wifi_ap_record_t, 20> aps{};
+    return aps;
+}
+
+bool configureWifi(const Config& config, unsigned slot) {
     wifi_config_t sta{};
-    if (config.ssid.size() > sizeof(sta.sta.ssid) ||
-        config.password.size() > sizeof(sta.sta.password)) return false;
-    std::memcpy(sta.sta.ssid, config.ssid.data(), config.ssid.size());
-    std::memcpy(sta.sta.password, config.password.data(), config.password.size());
-    sta.sta.threshold.authmode = config.password.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+    const auto name = config.wifiName(slot);
+    const auto password = config.wifiPassword(slot);
+    if (name.empty() || name.size() > sizeof(sta.sta.ssid) ||
+        password.size() > sizeof(sta.sta.password)) return false;
+    std::memcpy(sta.sta.ssid, name.data(), name.size());
+    if (!password.empty()) std::memcpy(sta.sta.password, password.data(), password.size());
+    sta.sta.threshold.authmode = password.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+    return esp_wifi_set_config(WIFI_IF_STA, &sta) == ESP_OK;
+}
+
+bool startWifi(const Config& config, unsigned slot, WifiEvents& events) {
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     init.nvs_enable = false;
 
@@ -103,8 +125,9 @@ bool startWifi(const Config& config, WifiEvents& events) {
            esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, wifiEvent, &events) == ESP_OK &&
            esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK &&
            esp_wifi_set_mode(WIFI_MODE_STA) == ESP_OK &&
-           esp_wifi_set_config(WIFI_IF_STA, &sta) == ESP_OK && esp_wifi_start() == ESP_OK &&
-           (diagScan(config), true);
+           configureWifi(config, slot) && esp_wifi_start() == ESP_OK &&
+           (diagScan(config.wifiName(slot)), true) &&
+           esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_SCAN_DONE, wifiEvent, &events) == ESP_OK;
 }
 
 class Socket {
@@ -259,19 +282,25 @@ State decodeState(std::string_view state) {
 class Network {
 public:
     Network(App& app, Config config)
-        : app_(app), config_(std::move(config)), rng_(esp_random()) {}
+        : app_(app), config_(std::move(config)), rng_(esp_random()),
+          wifi_(config_.wifiName(app.wifiSlot).empty() ? 1u : app.wifiSlot),
+          save_(packSettings({app.volume.level(), app.brightness, wifi_.current()})) {}
 
     void run() {
+        publishNetworks(0);
         const bool configured = config_.ready();
-        const bool wifiStarted = configured && startWifi(config_, wifiEvents_);
+        const bool wifiStarted = configured && startWifi(config_, wifi_.current(), wifiEvents_);
         if (!configured) ESP_LOGI(tag, "設定なし");
         else if (!wifiStarted) ESP_LOGE(tag, "network_init_failed");
 
         auto nextStackReport = nowMs();
         while (true) {
             auto now = nowMs();
+            pollSettings(now);
             if (wifiStarted) {
+                pollWifiSwitch(now);
                 pollWifi(now);
+                pollSettingsScan(now);
                 pollSocket();
                 now = nowMs();
                 linkAction(link_.tick(now, rng_.unit()), now);
@@ -279,17 +308,23 @@ public:
 
             for (GestureEvent event; xQueueReceive(app_.gestures, &event, 0) == pdTRUE;) {
                 const auto at = nowMs();
-                apply(avatar_.touch(event, at));
-                if (event.kind != Gesture::LongPress) {
+                if (routeSettingsGesture(event, at, wifiStarted)) continue;
+                Effects effects;
+                {
                     const Lock lock(app_.mutex);
-                    app_.face.touch(event, at);
+                    if (app_.settings.open()) continue;
+                    effects = avatar_.touch(event, at);
+                    app_.state = avatar_.state();
+                    if (event.kind != Gesture::LongPress) app_.face.touch(event, at);
                 }
+                apply(effects);
             }
             capture();
             const bool audioFault = pollPlayback();
             now = nowMs();
             if (audioFault || ioFailed_) linkAction(link_.failed(now, rng_.unit()), now);
             apply(avatar_.tick(now));
+            pollSettingsSave(nowMs());
             now = nowMs();
             if (now >= nextStackReport) {
                 ESP_LOGI(tag, "diag stack free net=%u audio=%u render=%u buttons=%u touch=%u",
@@ -305,6 +340,155 @@ public:
     }
 
 private:
+    void pollSettings(Millis now) {
+        const Lock lock(app_.mutex);
+        if (!wifi_.busy()) app_.settings.tick(now);
+        app_.wifiRemaining = wifi_.remaining(now);
+        syncWake();
+    }
+
+    bool routeSettingsGesture(const GestureEvent& event, Millis at, bool wifiStarted) {
+        unsigned target = 0;
+        {
+            const Lock lock(app_.mutex);
+            if (!app_.settings.open()) return false;
+
+            SettingsAction action;
+            if (event.kind == Gesture::Tap && event.point) {
+                static SettingsScene scene;
+                makeSettingsScene(scene, {app_.settings, app_.savedNetworks});
+                action = scene.hit(*event.point);
+            }
+            const auto page = app_.settings.page();
+            const auto request = app_.settings.gesture(event, action, at);
+            if (page != SettingsPage::Wifi && app_.settings.page() == SettingsPage::Wifi) {
+                scanNext_ = at;
+                app_.settingsScanPending = wifiStarted && !wifi_.busy();
+            }
+            if (request.kind == SettingsActionKind::Increase || request.kind == SettingsActionKind::Decrease) {
+                const int direction = request.kind == SettingsActionKind::Increase ? 1 : -1;
+                if (page == SettingsPage::Volume) app_.volume.step(direction);
+                if (page == SettingsPage::Brightness) app_.brightness = clampBrightness(app_.brightness + direction);
+            } else if (request.kind == SettingsActionKind::Connect) {
+                const auto slot = app_.settings.target();
+                const auto generation = wifiEvents_.ipGeneration.load();
+                if (wifiStarted && wifi_.start(slot, at, generation) == WifiAction::Start) {
+                    switchGeneration_ = generation;
+                    app_.settings.switchStarted(at);
+                    app_.settingsScanPending = false;
+                    app_.wifiAttempt = 1;
+                    app_.wifiRemaining = wifi_.remaining(at);
+                    target = slot;
+                } else {
+                    app_.settings.gesture(event, {SettingsActionKind::Cancel}, at);
+                }
+            }
+            syncWake();
+        }
+        if (target != 0) {
+            ESP_LOGI(tag, "wifi switch: start slot=%u", target);
+            stopSettingsScan();
+            switchTarget_ = target;
+            reconnectWifi(target, true);
+            linkAction(link_.wifi(false, at), at);
+        }
+        return true;
+    }
+
+    void pollSettingsSave(Millis now) {
+        std::uint32_t word;
+        {
+            const Lock lock(app_.mutex);
+            word = packSettings({app_.volume.level(), app_.brightness, wifi_.current()});
+            save_.observe(word, now);
+            const bool busy = !settingsMayOpen(app_.state) || wifi_.busy() || app_.settingsButtonsHeld;
+            if (!save_.due(now, app_.settingsSaving, busy)) return;
+        }
+        if (writeSettings(word)) {
+            save_.saved(nowMs());
+            if (save_.atLimit()) ESP_LOGW(tag, "settings save limit reached");
+        } else {
+            const Lock lock(app_.mutex);
+            app_.settingsSaving = false;
+        }
+    }
+
+    void publishNetworks(std::size_t count) {
+        const NetworkNames names{config_.wifiName(1), config_.wifiName(2), config_.wifiName(3)};
+        auto rows = savedNetworkRows(names, scans_.data(), count, wifi_.current());
+        const Lock lock(app_.mutex);
+        app_.wifiSlot = wifi_.current();
+        app_.savedNetworks = std::move(rows);
+    }
+
+    void pollSettingsScan(Millis now) {
+        if (wifiEvents_.scanDone.exchange(false)) {
+            auto& aps = scanRecords();
+            std::uint16_t count = aps.size();
+            if (esp_wifi_scan_get_ap_records(&count, aps.data()) != ESP_OK) {
+                esp_wifi_clear_ap_list();
+                count = 0;
+            }
+            if (scanRunning_) {
+                for (unsigned i = 0; i < count; ++i) {
+                    const auto* name = reinterpret_cast<const char*>(aps[i].ssid);
+                    scans_[i] = {{name, strnlen(name, sizeof(aps[i].ssid))}, aps[i].rssi};
+                }
+                scanCount_ = count;
+                publishNetworks(scanCount_);
+                scanRunning_ = false;
+            }
+        }
+        bool shouldScan;
+        {
+            const Lock lock(app_.mutex);
+            shouldScan = settingsMayOpen(app_.state) && app_.settings.page() == SettingsPage::Wifi &&
+                         !wifi_.busy();
+        }
+        if (shouldScan && !scanRunning_ && now >= scanNext_) {
+            scanNext_ = now + 15000;
+            scanRunning_ = esp_wifi_scan_start(nullptr, false) == ESP_OK;
+        }
+        const Lock lock(app_.mutex);
+        app_.settingsScanPending = shouldScan && scanRunning_;
+    }
+
+    void stopSettingsScan() {
+        if (!scanRunning_) return;
+        esp_wifi_scan_stop();
+        esp_wifi_clear_ap_list();
+        scanRunning_ = false;
+    }
+
+    void reconnectWifi(unsigned slot, bool applyConfig) {
+        esp_wifi_disconnect();
+        if (applyConfig) stationConfigured_ = configureWifi(config_, slot);
+        if (stationConfigured_) esp_wifi_connect();
+    }
+
+    void pollWifiSwitch(Millis now) {
+        const auto generation = wifiEvents_.ipGeneration.load();
+        const auto action = wifi_.tick(now, stationConfigured_ ? generation : switchGeneration_);
+        if (action == WifiAction::None) return;
+        if (action == WifiAction::Retry) {
+            reconnectWifi(switchTarget_, !stationConfigured_);
+            const Lock lock(app_.mutex);
+            app_.wifiAttempt = wifi_.attempt();
+            return;
+        }
+        const bool connected = action == WifiAction::Connected;
+        if (connected) {
+            ESP_LOGI(tag, "wifi switch: ok slot=%u", wifi_.current());
+        } else {
+            ESP_LOGI(tag, "wifi switch: reverted slot=%u", wifi_.current());
+            reconnectWifi(wifi_.current(), true);
+            wifiNext_ = now + 20000;
+        }
+        publishNetworks(scanCount_);
+        const Lock lock(app_.mutex);
+        app_.settings.switchFinished(connected, now);
+    }
+
     void pollWifi(Millis now) {
         const auto status = wifiEvents_.status.load();
         if ((status & ~1u) != (wifiStatus_ & ~1u)) {
@@ -312,15 +496,16 @@ private:
             wifiNext_ = now + wifiBackoff_.next(rng_.unit());
         }
         wifiStatus_ = status;
-        const bool hasIp = status & 1u;
+        const bool hasIp = !wifi_.busy() && (status & 1u);
         linkAction(link_.wifi(hasIp, now), now);
         if (hasIp) {
             wifiBackoff_.reset();
             wifiNext_ = 0;
-        } else if (now >= wifiNext_) {
+        } else if (!wifi_.busy() && !scanRunning_ && now >= wifiNext_) {
             // A lost-IP event can arrive while the station remains associated.
             esp_wifi_disconnect();
-            if (esp_wifi_connect() == ESP_OK) wifiNext_ = now + 20000;
+            if (!stationConfigured_) stationConfigured_ = configureWifi(config_, wifi_.current());
+            if (stationConfigured_ && esp_wifi_connect() == ESP_OK) wifiNext_ = now + 20000;
             else wifiNext_ = now + wifiBackoff_.next(rng_.unit());
         }
     }
@@ -434,9 +619,16 @@ private:
                 break;
             case Type::Wake: {
                 const auto seq = message->integer("seq");
-                if (seq && wake_.result(*seq) && message->boolean("hit") == true) {
-                    apply(avatar_.wake(now));
+                Effects effects;
+                {
+                    const Lock lock(app_.mutex);
+                    syncWake();
+                    if (!app_.wakeListening || !seq || !wake_.result(*seq) || message->boolean("hit") != true)
+                        break;
+                    effects = avatar_.wake(now);
+                    app_.state = avatar_.state();
                 }
+                apply(effects);
                 break;
             }
             case Type::TtsEnd:
@@ -476,8 +668,12 @@ private:
         if (effects.blink) app_.face.triggerBlink(nowMs());
         app_.state = avatar_.state();
         app_.canPlay = avatar_.canPlay();
-        // Idle listening for the wake word needs a ready link and gateway support.
-        const bool wake = link_.ready() && wakeEnabled_ && app_.state == State::Idle;
+        syncWake();
+    }
+
+    void syncWake() {
+        app_.gatewayOnline = link_.ready();
+        const bool wake = wakeAllowed(app_.gatewayOnline, wakeEnabled_, app_.state, app_.settings.open());
         if (wake != app_.wakeListening) {
             app_.wakeListening = wake;
             ++app_.captureEpoch;
@@ -506,7 +702,7 @@ private:
                 Lock lock(app_.mutex);
                 const bool epochMatches = frame.epoch == app_.captureEpoch;
                 current = app_.capturing && epochMatches;
-                wakeFrame = !current && app_.wakeListening && epochMatches;
+                wakeFrame = !current && app_.wakeListening && epochMatches && !app_.settings.open();
             }
             if (current) {
                 if (!socket_.sendAudio(frame.pcm)) {
@@ -562,6 +758,15 @@ private:
     Config config_;
     SeededRandom rng_;
     WifiEvents wifiEvents_;
+    WifiSwitch wifi_;
+    SaveScheduler save_;
+    std::array<ScanResult, 20> scans_{};
+    std::size_t scanCount_ = 0;
+    Millis scanNext_ = 0;
+    bool scanRunning_ = false;
+    bool stationConfigured_ = true;
+    unsigned switchTarget_ = 0;
+    unsigned switchGeneration_ = 0;
     unsigned wifiStatus_ = 0;
     Millis wifiNext_ = 0;
     Backoff wifiBackoff_;
