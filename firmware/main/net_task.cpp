@@ -389,8 +389,8 @@ private:
             ESP_LOGI(tag, "wifi switch: start slot=%u", target);
             stopSettingsScan();
             switchTarget_ = target;
-            reconnectWifi(target, true);
             linkAction(link_.wifi(false, at), at);
+            reconnectWifi(target, true);
         }
         return true;
     }
@@ -497,7 +497,7 @@ private:
         }
         wifiStatus_ = status;
         const bool hasIp = !wifi_.busy() && (status & 1u);
-        linkAction(link_.wifi(hasIp, now), now);
+        linkAction(link_.wifi(hasIp && stationConfigured_ && config_.wifiHasGateway(wifi_.current()), now), now);
         if (hasIp) {
             wifiBackoff_.reset();
             wifiNext_ = 0;
@@ -552,8 +552,18 @@ private:
         if (socket_.overflow()) ioFailed_ = true;
     }
 
+    bool gatewayWifiAssociated() const {
+        const auto slot = wifi_.current();
+        if (!config_.wifiHasGateway(slot)) return false;
+        // A queued GOT_IP can outlive its association during a switch.
+        static wifi_ap_record_t ap;
+        if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return false;
+        const auto* ssid = reinterpret_cast<const char*>(ap.ssid);
+        return std::string_view(ssid, strnlen(ssid, sizeof(ap.ssid))) == config_.wifiName(slot);
+    }
+
     void linkAction(LinkAction action, Millis now) {
-        if (action == LinkAction::Connect && !socket_.open(config_)) {
+        if (action == LinkAction::Connect && (!gatewayWifiAssociated() || !socket_.open(config_))) {
             action = link_.failed(now, rng_.unit());
         }
         switch (action) {

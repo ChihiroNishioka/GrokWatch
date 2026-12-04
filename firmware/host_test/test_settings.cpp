@@ -255,6 +255,30 @@ TEST(nvs_precheck_accepts_valid_pages) {
     CHECK(precheck({active, page(), full, page()}));
 }
 
+TEST(nvs_precheck_requires_plaintext_item_headers) {
+    // IDF 5.5.4 V2 string item for sample="fixture", followed by its raw payload.
+    constexpr std::array<std::uint8_t, 32> item{
+        0x01,0x21,0x02,0xff, 0xbf,0xe4,0x66,0x37, 0x73,0x61,0x6d,0x70, 0x6c,0x65,0x00,0x00,
+        0,0,0,0, 0,0,0,0, 0x08,0x00,0xff,0xff, 0x24,0xe5,0x68,0x0f
+    };
+    constexpr char payload[] = "fixture";
+    for (auto state : {0xfe, 0xfc}) {
+        for (unsigned entry : {13, 14}) {
+            auto used = page();
+            std::copy(idfHeader.begin(), idfHeader.end(), used.begin());
+            used[0] = state;
+            const unsigned offset = 64 + entry * 32;
+            for (auto i : {entry, entry + 1})
+                used[32 + i / 4] &= ~(1u << (2 * (i % 4)));
+            std::copy(item.begin(), item.end(), used.begin() + offset);
+            std::copy(std::begin(payload), std::end(payload), used.begin() + offset + item.size());
+            CHECK(precheck({used, page(), page()}));
+            used[offset + 8] ^= 0x80;
+            CHECK(!precheck({used, page(), page()}));
+        }
+    }
+}
+
 TEST(nvs_precheck_rejects_unsafe_pages) {
     auto invalid = page();
     invalid.back() = 0;

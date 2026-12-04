@@ -19,12 +19,16 @@ struct Config {
     std::string token;
     bool wakeWord = false;
     std::array<WifiCredentials, 2> extraWifi{};
+    std::array<bool, 3> wifiGateways{true, false, false};
 
     std::string_view wifiName(unsigned slot) const {
         return slot == 1 ? ssid : extraWifi[slot - 2].ssid;
     }
     std::string_view wifiPassword(unsigned slot) const {
         return slot == 1 ? password : extraWifi[slot - 2].password;
+    }
+    bool wifiHasGateway(unsigned slot) const {
+        return slot >= 1 && slot <= wifiGateways.size() && wifiGateways[slot - 1] && !wifiName(slot).empty();
     }
 
     bool ready() const {

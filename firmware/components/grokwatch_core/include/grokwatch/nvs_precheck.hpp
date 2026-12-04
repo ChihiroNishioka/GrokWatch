@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -20,5 +21,7 @@ private:
     unsigned emptyPages_ = 0;
     bool valid_;
     bool emptyPage_ = false;
+    std::array<std::uint8_t, 32> entryStates_{};
+    std::size_t payloadEntries_ = 0;
 };
 }

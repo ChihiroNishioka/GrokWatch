@@ -4,6 +4,7 @@
 #include "sdkconfig.h"
 
 #ifdef CONFIG_GROKWATCH_SETTINGS_SAVE
+#include "esp_flash_encrypt.h"
 #include "esp_partition.h"
 #include "nvs.h"
 #include "nvs_flash.h"
@@ -26,8 +27,11 @@ LoadedSettings loadSettings() {
     using namespace grokwatch;
     const auto* partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs");
     if (!partition) return unavailable("no_partition");
+    if (partition->encrypted || esp_flash_encryption_enabled() ||
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS_KEYS, nullptr))
+        return unavailable("encrypted");
     NvsPrecheck precheck(partition->size);
-    if (!precheck.valid() || partition->encrypted) return unavailable("precheck");
+    if (!precheck.valid()) return unavailable("precheck");
     static std::array<std::uint8_t, nvsChunkSize> bytes{};
     for (std::size_t offset = 0; offset < partition->size; offset += bytes.size()) {
         if (esp_partition_read(partition, offset, bytes.data(), bytes.size()) != ESP_OK ||

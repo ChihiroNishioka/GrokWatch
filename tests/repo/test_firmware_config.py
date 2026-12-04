@@ -36,6 +36,23 @@ def test_no_secret_defaults(repo_root):
         assert all(value == '""' for value in re.findall(rf"^CONFIG_{key}=(.*)$", sdkconfig, re.MULTILINE)), key
 
 
+def test_wifi_gateway_flags_are_boolean_and_opt_in_for_extra_slots(repo_root):
+    firmware = repo_root / "firmware"
+    kconfig = (firmware / "main/Kconfig.projbuild").read_text()
+    sdkconfig = (firmware / "sdkconfig.defaults").read_text()
+    config_store = (firmware / "main/config_store.cpp").read_text()
+    for slot, suffix in enumerate(("", "2", "3")):
+        key = f"GROKWATCH_WIFI{suffix}_GATEWAY"
+        default = "y" if slot == 0 else "n"
+        block = re.search(rf"^config {key}\s*\n((?:[ \t]+[^\n]*\n)*)", kconfig, re.MULTILINE)
+        assert block, key
+        assert re.search(r'^\s*bool "[^"]+"$', block[1], re.MULTILINE), key
+        assert re.findall(r"^\s*default (.+)$", block[1], re.MULTILINE) == [default], key
+        assert all(value == default for value in re.findall(rf"^CONFIG_{key}=(.*)$", sdkconfig, re.MULTILINE)), key
+        guard, value = ("ifndef", "false") if default == "y" else ("ifdef", "true")
+        assert f"#{guard} CONFIG_{key}\n    config.wifiGateways[{slot}] = {value};\n#endif" in config_store, key
+
+
 def test_nvs_calls_are_allowlisted(firmware_sources):
     allowed = {"nvs_flash_init_partition", "nvs_open", "nvs_get_u32",
                "nvs_set_u32", "nvs_commit", "nvs_close"}

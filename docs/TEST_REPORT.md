@@ -133,11 +133,11 @@ M5Unified の `Speaker.begin()` 失敗処理と `playRaw` 失敗時の `stop()` 
 
 | 項目 | 結果 | 内容 |
 | --- | --- | --- |
-| ホストテスト（通常） | 145/145 通過 | `ctest`、サニタイザ OFF |
-| ホストテスト（ASan・UBSan） | 145/145 通過 | `UBSAN_OPTIONS=halt_on_error=1` |
-| Python 3.13 / 3.11 | 各 318/318 通過 | `pytest gateway/tests bridge/tests tests/e2e tests/repo` |
-| ファームウェア | ビルド通過 | ESP-IDF 5.5.4、`sdkconfig.local.defaults` なし。アプリ 1,259,392 / 4,194,304 bytes。`check_firmware_build.py` 通過 |
-| スタック検査 | **不合格（未解決）** | `check_stack_frames.py` が呼び出しグラフの作成中に止まる。`objdump` が `scaleFace` の中の 2 バイトのパディングで命令境界を見失い、存在しない `call12`（`Layout::label+0x30` 行き）を表示する。新しい枠と余裕での各タスクの値は未取得 |
+| ホストテスト（通常） | 147/147 通過 | `ctest`、サニタイザ OFF |
+| ホストテスト（ASan・UBSan） | 147/147 通過 | `UBSAN_OPTIONS=halt_on_error=1` |
+| Python 3.13 / 3.11 | 各 321/321 通過 | `pytest gateway/tests bridge/tests tests/e2e tests/repo` |
+| ファームウェア | クリーンビルド通過 | ESP-IDF 5.5.4、追跡ファイルから展開、`sdkconfig.local.defaults` なし。アプリ 1,260,496 / 4,194,304 bytes。`check_firmware_build.py` 通過 |
+| スタック検査 | **既知の不合格（今回未実施）** | 前回は `objdump` が `scaleFace` の 2 バイトのパディングで命令境界を見失い、存在しない `call12`（`Layout::label+0x30` 行き）を表示した。`check_stack_frames.py` は呼び出しグラフの作成中に停止した |
 | 版番号 | 1.3.0 | `scripts/release_version.py` |
 | 秘密検査 | 通過 | `bash scripts/scan_secrets.sh` |
 | PII 検査 | 通過 | `bash scripts/check_pii.sh` |

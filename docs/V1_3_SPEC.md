@@ -220,22 +220,21 @@ core に段→値の表、範囲外の段を 1〜8 に丸める関数を置く�
 #### 3.7.2 NVS を壊さない手順
 
 1. **初期化の順番**: `initBoard()` の後、タスクを作る前に `app_main` の中で行う（main タスク 3,584 B。IDF の Wi-Fi の例も同じ場所で NVS を初期化する）。M5GFX のボード判定キャッシュを外すパッチ（`firmware/CMakeLists.txt:14-56`）と `internal_imu = false` は残す。外すと M5GFX と M5Unified が NVS に書く。
-2. **事前検査（読み取りだけ）**: `esp_partition_find_first(DATA, NVS, "nvs")` で見つけたパーティションを `esp_partition_read` で 1 ページ（4,096 B）ずつ静的バッファ（512 B）へ読み、core の検査関数で判定する。次のどれかに当てはまったら **NVS を初期化しない**（保存なしで動く）:
-   - パーティションが見つからない、大きさが 4,096 の倍数でない、3 ページ未満
+2. **事前検査**。データ型 `nvs_keys` のパーティションがある、フラッシュ暗号化が有効、対象パーティションの `encrypted` が真のいずれかなら、対象を読む前に保存を無効にする。ほかの場合は `esp_partition_read` で 512 B ずつ読み、core で 1 ページ（4,096 B）ごとに判定する。次の場合も NVS を初期化せず、保存を無効にする。
+   - `nvs` パーティションが見つからない、大きさが 4,096 の倍数でない、3 ページ未満
    - ヘッダが未使用（0xFFFFFFFF）なのに、ページの中に 0xFF でないバイトがある（IDF は CORRUPT とみなし、後で消去する）
-   - ヘッダの CRC が合わない（暗号化された NVS や、NVS でないデータもここで止まる）
+   - ページヘッダの CRC が合わない
+   - ACTIVE・FULL ページで書き込み済み項目のヘッダ CRC、または項目が占めるスロットの範囲・状態が検査に合わない。文字列や blob の継続スロットはヘッダ CRC の対象外
    - 状態が ACTIVE・FULL 以外（FREEING、CORRUPT、その他。FREEING は初期化の中で消去を伴う復旧が走る）
    - 版が 0xFE 以外（新しい版は初期化が失敗する。古い版 0xFF は形式変換の書き込みがあり得るので使わない）
    - 完全に空のページが 2 枚未満（空きがないと初期化が失敗し、1 枚だと書くたびに整理が走る）
 3. **初期化**: 検査に通ったら `nvs_flash_init_partition("nvs")` を 1 回だけ呼ぶ。戻り値が `ESP_OK` 以外なら、**どんなエラーでも消去しない**。保存なしで既定値のまま動く（IDF の例にある「`NO_FREE_PAGES` なら erase して再初期化」は書かない）。
 4. **読み出し**: `nvs_open("grokwatch", NVS_READONLY)` → `nvs_get_u32("settings")` → `nvs_close`。名前空間がない・キーがない・型違いは既定値（このとき何も書かない。読み取り専用で開くので名前空間も作らない）。
 5. **書き込み**: net タスクだけが行う。`nvs_open("grokwatch", NVS_READWRITE)` → `nvs_set_u32("settings", v)` → `nvs_commit` → `nvs_close`。どれかが失敗したら、その起動中は保存をやめる（ログ 1 行。消去・再初期化はしない）。
-6. 使う関数はこれだけ: `nvs_flash_init_partition`、`nvs_open`、`nvs_get_u32`、`nvs_set_u32`、`nvs_commit`、`nvs_close`。加えて `esp_partition_find_first`、`esp_partition_read`。すべて `firmware/main/settings_store.cpp` の中だけ。
+6. 使う NVS 関数は `nvs_flash_init_partition`、`nvs_open`、`nvs_get_u32`、`nvs_set_u32`、`nvs_commit`、`nvs_close`。事前検査には `esp_partition_find_first`、`esp_partition_read`、`esp_flash_encryption_enabled` を使う。呼び出しは `firmware/main/settings_store.cpp` に置く。
 7. Kconfig `GROKWATCH_SETTINGS_SAVE`（bool、既定 y）。n のときは NVS の関数を 1 つも呼ばないビルドになる（`Saving: off`）。
 
-保存できない理由は 1 つのログで出す: `settings store=%s`（値は `ready`、`disabled`、`no_partition`、`precheck`、`init_failed`、`open_failed`、`write_failed`）。Version ページに `Saving: on/off` を出す。
-
-> 事前検査は IDF のページ単位の消去（CORRUPT の消去、FREEING の復旧）を止めるためのもの。項目単位の修復（書きかけの項目に「消した」印を付ける）は検査では見ない。これは有効な項目を消さない。
+保存状態のログは `settings store=%s`。値は `ready`、`disabled`、`no_partition`、`encrypted`、`precheck`、`init_failed`、`open_failed`、`write_failed`。Version ページに `Saving: on/off` を出す。
 
 #### 3.7.3 保存する値
 
@@ -291,6 +290,7 @@ F を採る理由: 依頼の「Wi-Fi 接続先のメニュー」を、新しい�
 
 - Kconfig: 既存の `GROKWATCH_WIFI_SSID` / `GROKWATCH_WIFI_PASSWORD` を 1 番。`GROKWATCH_WIFI2_SSID` / `_PASSWORD`、`GROKWATCH_WIFI3_SSID` / `_PASSWORD` を足す（既定は空）。値は今どおり `sdkconfig.local.defaults` にだけ書く。
 - 1 番は今どおり必須（`Config::ready()` は変えない）。2・3 番は空なら一覧に出さない。
+- Gateway への接続許可はスロットごとの bool で指定する。`GROKWATCH_WIFI_GATEWAY` の既定は `y`、`GROKWATCH_WIFI2_GATEWAY` と `GROKWATCH_WIFI3_GATEWAY` の既定は `n`。
 - 起動時は保存した番号（なければ 1 番）につなぐ。つながらなくても他の番号へ自動では移らない（今の「1 件に再接続し続ける」動きを変えない）。
 
 #### 3.8.3 一覧の並べ方と表示
@@ -310,7 +310,7 @@ core の `WifiSwitch`（状態機械）が決め、net タスクが ESP-IDF を�
 
 | 段階 | 動き |
 | --- | --- |
-| 開始 | 確認画面で `Connect`。今の番号 p を覚え、`esp_wifi_disconnect` → `esp_wifi_set_config`（新しい番号 k）→ `esp_wifi_connect`。1 回目の試行、期限は開始から 15,000 ms |
+| 開始 | 確認画面で `Connect`。今の番号 p を覚え、WebSocket を閉じる。その後 `esp_wifi_disconnect` → `esp_wifi_set_config`（新しい番号 k）→ `esp_wifi_connect`。1 回目の試行、期限は開始から 15,000 ms |
 | 2 回目 | 15,000 ms までに IP が取れなければ、もう一度 `disconnect` → `connect`。期限は開始から 30,000 ms |
 | 成功 | 開始後に新しく `IP_EVENT_STA_GOT_IP` が来たら成功（IP の「取得回数」を event で数え、開始時の値より増えたかで見る。切断前の古い IP の印では判定しない）。結果画面 `Connected`。番号 k を保存の対象にする |
 | 失敗 | 30,000 ms で取れなければ `disconnect` → `set_config`（元の p）→ `connect`。結果画面 `Couldn't connect / Back to <元の SSID>`。番号は p のまま |
@@ -322,7 +322,7 @@ core の `WifiSwitch`（状態機械）が決め、net タスクが ESP-IDF を�
 | 画面 | 切り替え中は残り秒と `Attempt 1/2`。結果は 5,000 ms 表示して Wi-Fi ページへ |
 
 - 成功の判定は「IP が取れたこと」まで。gateway に届くかは見ない（gateway が一時的に止まっているだけで Wi-Fi まで戻すのを避ける）。gateway につながったかは Wi-Fi ページの `Gateway: online/offline` で分かる。
-- gateway（WebSocket）との関係: 切り替えで Wi-Fi が落ちた時点で今どおり `LinkSupervisor` が WebSocket を閉じ、アバターは Disconnected。新しい IP が取れたら今どおり接続し直して `hello` → `hello_ok`。gateway 側は、古い接続を 30 秒の無通信で閉じるか、新しい認証で 4004 で閉じる（今の仕組み）。プロトコルと gateway は変えない。
+- 切り替えの開始時に `LinkSupervisor` が WebSocket を閉じ、アバターは Disconnected になる。許可済みスロットで IP を取得し、実際の接続先の SSID がそのスロットと一致することを確認してから WebSocket を開く。許可のないスロットでは Disconnected のまま待機し、Wi-Fi ページに `Gateway: offline` と表示する。
 - 失敗の理由（パスワード違いなど）は画面に分けて出さない。理由コードはログ（今の `diag wifi: disconnected reason=%d`）にだけ出る。
 - ログ: `wifi switch: start slot=%u`、`wifi switch: ok slot=%u`、`wifi switch: reverted slot=%u`（番号だけ。SSID は出さない）。
 
@@ -422,14 +422,14 @@ v1.3.0。gateway と bridge のコードは変えず、版番号だけそろえ�
 | G7 | 明るさの段 1〜8 が 32, 64, 96, 127, 160, 192, 224, 255。既定は段 4（127）。0 や 9 は 1 と 8 に丸める。`setBrightness` を呼ぶのは render_task.cpp だけ | [host] `brightness_steps`、[repo] `test_brightness_is_applied_by_render_only` |
 | G8 | u32 の詰め方が §3.7.3 のとおりで往復で戻る。形式の版が違えば全部既定、各項目の範囲外はその項目だけ既定 | [host] `settings_pack_roundtrip_and_validation` |
 | G9 | `SaveScheduler`: 変更後 4,999 ms では書かず 5,000 ms で 1 回。同じ値は書かない。起動直後は書かない。前回から 60,000 ms 未満は待つ。会話中・切り替え中は待つ。101 回目は書かない。保存不可なら何もしない | [host] `save_scheduler_quiet_period_and_same_value`、`save_scheduler_interval_busy_and_cap` |
-| G10 | NVS 事前検査: 空のページ、正しい ACTIVE / FULL のページは受け入れる。未使用ヘッダで中身が 0xFF でない、CRC 違い、FREEING・CORRUPT・その他の状態、版 0xFE 以外、空きページ 2 枚未満、3 ページ未満は拒む。CRC は IDF 5.5.4 の `nvs_partition_gen.py` で作ったページのヘッダ 32 B（テストに 16 進で埋め込む）と一致する | [host] `nvs_precheck_accepts_valid_pages`、`nvs_precheck_rejects_unsafe_pages`、`nvs_header_crc_matches_idf` |
-| G11 | L10（書き換え後）: `nvs_` の呼び出しは `settings_store.cpp` の中だけで、`nvs_flash_init_partition`、`nvs_open`、`nvs_get_u32`、`nvs_set_u32`、`nvs_commit`、`nvs_close` 以外がない（`nvs_flash_erase*`、`nvs_erase_*`、`nvs_flash_init(`、`nvs_flash_secure_init*`、`nvs_set_str`、`nvs_set_blob` などはない）。`*flash_*erase*` と `(esp_partition|spi_flash|esp_flash)_(erase|write)*` は今どおりどこにもない。`esp_partition_read` は `settings_store.cpp` だけ。名前空間の文字列は `"grokwatch"` だけ。core に `nvs_` がない | [repo] `test_nvs_calls_are_allowlisted`、`test_no_flash_mutation_calls` |
+| G10 | 空のページと有効な ACTIVE・FULL ページを受け入れる。未使用ページの非 0xFF バイト、ページまたは書き込み済み項目のヘッダ CRC 不一致、非対応の状態・版、空き 2 枚未満、全体 3 枚未満を拒む。CRC は IDF 5.5.4 の生成データと照合する | [host] `nvs_precheck_accepts_valid_pages`、`nvs_precheck_rejects_unsafe_pages`、`nvs_header_crc_matches_idf`、`nvs_precheck_requires_plaintext_item_headers` |
+| G11 | L10 の NVS 関数は §3.7.2 の 6 個に限定し、`settings_store.cpp` の名前空間 `grokwatch` だけを使う。フラッシュの直接書き込み・消去 API は呼ばない。暗号化を示す 3 条件のいずれかが成立すれば、読み取り・初期化の前に保存を無効にする | [repo] `test_nvs_calls_are_allowlisted`、`test_no_flash_mutation_calls`、`test_settings_store_rejects_encryption_before_nvs_access` |
 | G12 | `settings_store.cpp` で事前検査が `nvs_flash_init_partition` より前にあり、`app_main.cpp` で読み出しが `initBoard()` の後・`xTaskCreate` の前にある。M5GFX のパッチ（`M5GFX still contains NVS calls`）、`internal_imu = false`、Wi-Fi / PHY の NVS 無効の `#error` が残っている | [repo] `test_settings_store_order_and_guards` |
 | G13 | `WifiSwitch`: 15,000 ms で 2 回目、30,000 ms で元へ戻す、開始後の新しい IP 取得だけを成功とみる（開始前の IP の印では成功にしない）、今の番号は何もしない、切り替え中の要求は無視、成功時だけ番号を保存の対象にする | [host] `wifi_switch_succeeds_on_new_ip`、`wifi_switch_retries_then_reverts`、`wifi_switch_ignores_stale_ip_and_repeats` |
 | G14 | 保存済みの行: 番号順、空のスロットは出さない、電波の棒のしきい値（−55 / −65 / −75）、同じ SSID は最大の値、見えないものは `Not seen`。SSID の非 ASCII は 1 文字ごとに `?`、220 px を超えると `...` で収まる（32 バイトの最長 SSID でも） | [host] `saved_network_rows`、`ssid_display_replaces_and_truncates` |
 | G15 | 14 の場面すべてで、文字と当たり領域が半径 225 px の円の内側にあり、当たり領域が重ならず、各ページのタップが §3.2 の遷移になる | [host] `settings_scene_fits_round_screen`、`settings_scene_hits_match_actions` |
 | G16 | スクリーンショットのツールが 14 枚の 466×466 の PNG を出し、文字送り表が GFXFF 表の `xAdvance` と 95 文字すべてで一致する。PNG を目で見て、切れ・重なり・読めない色がない | [host] 文字送り表のテスト、[手元] ツールの実行、[目視] `screenshots/settings/*.png` |
-| G17 | Kconfig の Wi-Fi 2・3 番の既定値が空。ログに SSID・パスワード・トークン・アドレスがなく、ログ書式は許可リスト（§3.7.2 と §3.8.4 の新しい書式を足したもの）と一致する | [repo] `test_no_secret_defaults`、`test_no_secret_logging`、`test_no_address_logging`、`test_log_formats_allowlisted` |
+| G17 | Wi-Fi 2・3 番の SSID・パスワードの既定値は空。Gateway の許可は bool で、既定では 1 番だけ許可する。WebSocket は許可済みスロットの SSID に接続中の場合だけ開始する。ログは許可書式に限り、秘密とアドレスを出さない | [host] `config_limits_gateway_connections_to_enabled_networks`、[repo] `test_wifi_gateway_flags_are_boolean_and_opt_in_for_extra_slots`、`test_websocket_start_requires_gateway_enabled_wifi`、`test_no_secret_defaults`、`test_no_secret_logging`、`test_no_address_logging`、`test_log_formats_allowlisted` |
 | G18 | クリーンビルド（追跡ファイルだけを展開した場所、`sdkconfig.local.defaults` なし）が通り、パーティション検査とアプリの大きさ（4 MB 以下）が通る。スタック検査が新しい枠と余裕で合格する | [CI] `firmware-build`（`check_firmware_build.py`、`check_stack_frames.py`） |
 | G19 | `release_version.py` が `1.3.0` を返し、`uv run --locked` が通り、gateway の `/healthz` と補助コマンドの版が `1.3.0`。既存のホストテスト（通常・サニタイザ）、pytest（3.11 / 3.13）、秘密検査がすべて通る | [repo] `test_release_version_script_passes_at_1_3_0`、[CI] `host-tests`、`python`、`secrets-pii.yml` |
 | G20 | 実機で: 和音で開閉できる。明るさ段 1 でも画面が読める。音量・明るさ・番号が再起動後に戻る（ログ `settings store=ready`）。2 件目へ切り替えて成功し、存在しない SSID では 30 秒以内に元へ戻って会話できる。`diag stack free` の全タスクと main が 1,024 B 以上 | [実機]（§8。結果は TEST_REPORT に自動検証と分けて書く） |
@@ -446,7 +446,8 @@ v1.3.0。gateway と bridge のコードは変えず、版番号だけそろえ�
 - NVS の書き込みやページの整理の間（数 ms〜数十 ms）はフラッシュのキャッシュが止まり、描画や Idle の収音が一瞬止まることがある。会話中は書かない。
 - ページの整理で、元のファームの NVS の項目が別のページへ写ることがある。内容は保たれるが、バイト単位では書き込み前と変わる。元に戻すときはバックアップから書き戻す（`docs/FLASHING.md`）。
 - 事前検査が拒むと保存されない（`Saving: off`）。値は毎回既定から始まる。
-- 項目単位の修復（書きかけの項目に「消した」印を付ける）は事前検査で止めない。
+- 項目ヘッダの CRC は平文形式の検査に使う。データ本体の検証や、初期化時の項目修復の抑止までは行わない。
+- Gateway の許可はビルド時の LAN に対する指定。許可済み LAN で使う平文 WebSocket に接続先の真正性を検証する機能はない。
 - 和音で開かなかったとき（1,000 ms 未満で離した）、先に押した 1 段は残る（今と同じ）。
 - 自動で閉じる時間（30 秒）、和音の時間（1,000 ms）は画面から変えられない。
 - 音量を変えても確認音は鳴らない。
@@ -454,6 +455,22 @@ v1.3.0。gateway と bridge のコードは変えず、版番号だけそろえ�
 - スキャン中は WebSocket の送受信が一時的に遅れることがある（会話中はスキャンしない）。
 - タッチは tap だけ。指でなぞってのスクロールはない。
 - 表示は英語だけ。
+
+設定画面レビューで残った制限は以下のとおり。
+
+- Wi-Fi 切り替え中に旧接続の IP 取得通知が遅れて届くと、新しい接続先を成功扱いにすることがある。
+- 設定を開く操作とウェイクワードの収音が重なると、開いた直後にウェイク用音声が送られることがある。
+- 起動直後にボタンで音量を変えると、保存処理の初期値の読み取りと競合し、変更が保存されないことがある。
+- 中断したスキャンの完了通知が後続スキャンに重なり、後続の一覧が空になることがある。
+- 長い SSID と `Scanning...` は最大で 4 px 重なる。スキャン表示は選択帯の右端からはみ出す。
+- Wi-Fi が 1 件だけの場合、追加や切り替えの案内が画面に出ない。
+- `Back` を選んでも `Tap to open` と表示する。メニューの未選択行はタップで選択してから開く。Wi-Fi の行は 1 回のタップで確認画面に進む。
+- 画面の音量ボタンは 1 タップで 1 段動く。長押しでの連続変更は A/B ボタンで行う。
+- 接続失敗の表示は 5 秒で閉じる。
+- 音量を下げるボタンの `-` は `+` より小さく見える。
+- 円内の描画テスト 14 場面では、スキャン中、gateway 未接続、残り秒の 3 桁表示、2 回目の接続試行を網羅していない。
+- §4 の設定用ホストテストのファイル一覧と、実装の `test_settings.cpp`、`test_settings_fonts.cpp` が一致していない。
+- 接続確認画面は 30 秒間操作しないと予告なしに閉じる。
 
 ### 実装で仕様から絞った点（v1.3.0）
 
