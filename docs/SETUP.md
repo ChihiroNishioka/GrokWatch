@@ -33,7 +33,22 @@ python scripts/check_firmware_build.py
 git diff --exit-code -- firmware/dependencies.lock
 ```
 
-生成したアプリは `firmware/build/grokwatch.bin` です。秘密を含まないビルドには既定の `sdkconfig.defaults` を使います。個別設定が必要なビルドでは、Git 管理外の `firmware/sdkconfig.local.defaults` に設定します。既存の `firmware/sdkconfig` には前回の設定が残るため、defaults を変えた場合はビルド前に設定を生成し直します。ファームは NVS を使わず、読み取りも書き込みも行いません。Wi-Fi と PHY の NVS 保存は無効です。端末への書き込みは [Phase 5 の手順](FLASHING.md) を参照してください。
+生成したアプリは `firmware/build/grokwatch.bin` です。秘密を含まないビルドには既定の `sdkconfig.defaults` を使います。個別設定が必要なビルドでは、Git 管理外の `firmware/sdkconfig.local.defaults` に設定します。既存の `firmware/sdkconfig` には前回の設定が残るため、defaults を変えた場合はビルド前に設定を生成し直します。v1.3.0 から、ファームは設定（音量の段、明るさの段、Wi-Fi の番号）を NVS の自分の名前空間 `grokwatch` に 4 バイトだけ保存します。初期化の前に nvs 領域を読み取りだけで検査し、安全と判断できないときは NVS に触れず、保存なしで動きます。どんなエラーでも消去しません。Wi-Fi と PHY の NVS 保存は今までどおり無効です。保存をやめたビルドにするには `CONFIG_GROKWATCH_SETTINGS_SAVE=n` を指定します。詳しくは [v1.3.0 仕様](V1_3_SPEC.md) を参照してください。端末への書き込みは [Phase 5 の手順](FLASHING.md) を参照してください。
+
+### Wi-Fi の接続先を 3 件まで登録する（v1.3.0）
+
+設定画面の Wi-Fi で選べる接続先は、ビルド時に登録した最大 3 件です。1 件目は必須、2・3 件目は空なら一覧に出ません。値は Git 管理外の `firmware/sdkconfig.local.defaults` にだけ書きます。次は架空の例です。
+
+```text
+CONFIG_GROKWATCH_WIFI_SSID="ExampleNet"
+CONFIG_GROKWATCH_WIFI_PASSWORD="example-password-1"
+CONFIG_GROKWATCH_WIFI2_SSID="ExampleGuest"
+CONFIG_GROKWATCH_WIFI2_PASSWORD="example-password-2"
+CONFIG_GROKWATCH_WIFI3_SSID=""
+CONFIG_GROKWATCH_WIFI3_PASSWORD=""
+```
+
+パスワードはファームの中にだけ置き、NVS には保存しません。端末の画面から新しいネットワークを足すことはできません。
 
 ## Mac mini に Gateway を設置する
 
